@@ -4,7 +4,7 @@
       "prerelease":false
    },
    "cdt":{
-      "target":"main",
+      "target":"4.1",
       "prerelease":false
    }
 }
