@@ -70,6 +70,8 @@ namespace eosiosystem {
    static constexpr int64_t  useconds_per_day      = int64_t(seconds_per_day) * 1000'000ll;
    static constexpr int64_t  useconds_per_hour     = int64_t(seconds_per_hour) * 1000'000ll;
    static constexpr uint32_t blocks_per_day        = 2 * seconds_per_day; // half seconds per day
+   static constexpr uint32_t producer_repetitions  = 12; // blocks in a producer's turn, fixed by the protocol
+   static constexpr uint32_t max_missed_rounds     = 3;  // a producer that misses its turn this many rounds in a row is deactivated
 
    static constexpr int64_t  min_activated_stake   = 150'000'000'0000;
    static constexpr int64_t  ram_gift_bytes        = 1400;
@@ -298,6 +300,30 @@ namespace eosiosystem {
       EOSLIB_SERIALIZE( producer_info2, (owner)(votepay_share)(last_votepay_share_update) )
    };
 
+   // Tracks the turns `onblock` has seen, to find producers that miss their turn. Schedules of 64 or more producers are
+   // not tracked. A turn is the `producer_repetitions` slots one producer is scheduled for, numbered
+   // block_timestamp slot / producer_repetitions.
+   struct [[eosio::table("prodturns"), eosio::contract("eosio.system")]] producer_turns {
+      uint32_t           last_turn = 0;    // turn of the latest block
+      uint64_t           missed_turns = 0; // bit i is set if turn last_turn - i had no block
+      eosio::checksum256 schedule_hash;    // sha256 of the active producer names at last_turn
+
+      // explicit serialization macro is not necessary, used here only to improve compilation time
+      EOSLIB_SERIALIZE( producer_turns, (last_turn)(missed_turns)(schedule_hash) )
+   };
+
+   // A producer that missed its turn in its latest rounds. The row is removed when the producer makes a block.
+   struct [[eosio::table("missedrounds"), eosio::contract("eosio.system")]] missed_rounds_info {
+      name     owner;
+      uint32_t missed_rounds = 0;    // consecutive rounds in which the producer made no block in its turn
+      uint32_t last_missed_turn = 0; // the latest turn it missed
+
+      uint64_t primary_key()const { return owner.value; }
+
+      // explicit serialization macro is not necessary, used here only to improve compilation time
+      EOSLIB_SERIALIZE( missed_rounds_info, (owner)(missed_rounds)(last_missed_turn) )
+   };
+
    // finalizer_key_info stores information about a finalizer key.
    struct [[eosio::table("finkeys"), eosio::contract("eosio.system")]] finalizer_key_info {
       uint64_t          id;                   // automatically generated ID for the key in the table
@@ -448,6 +474,10 @@ namespace eosiosystem {
                              > producers_table;
 
    typedef eosio::multi_index< "producers2"_n, producer_info2 > producers_table2;
+
+   typedef eosio::singleton< "prodturns"_n, producer_turns > producer_turns_singleton;
+
+   typedef eosio::multi_index< "missedrounds"_n, missed_rounds_info > missed_rounds_table;
 
    typedef eosio::multi_index< "schedules"_n, schedules_info > schedules_table;
 
@@ -2039,6 +2069,10 @@ namespace eosiosystem {
          int64_t add_ram( const name& owner, int64_t bytes );
          void update_stake_delegated( const name from, const name receiver, const asset stake_net_delta, const asset stake_cpu_delta );
          void update_user_resources( const name from, const name receiver, const asset stake_net_delta, const asset stake_cpu_delta );
+
+         // defined in producer_pay.cpp
+         bool track_missed_rounds( const block_timestamp& timestamp, const name& producer );
+         bool record_missed_round( missed_rounds_table& missed, const name& owner, uint32_t turn, uint32_t schedule_size );
 
          // defined in voting.cpp
          void register_producer( const name& producer, const eosio::block_signing_authority& producer_authority, const std::string& url, uint16_t location );
